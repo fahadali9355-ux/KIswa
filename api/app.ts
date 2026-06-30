@@ -15,28 +15,98 @@ import prisma from "./prisma.js";
 
 const app = express();
 
+// SECURITY: Validate JWT_SECRET at startup — never use a hardcoded fallback
+const JWT_SECRET = process.env.JWT_SECRET;
+if (!JWT_SECRET && process.env.NODE_ENV === 'production') {
+  console.error('FATAL: JWT_SECRET must be set in production');
+  process.exit(1);
+}
+const EFFECTIVE_JWT_SECRET = JWT_SECRET || 'dev-only-unsafe-secret-' + Date.now();
+
+// --- SECURITY: Password Policy (8-10 chars, upper, lower, digit, special) ---
+const validatePasswordServer = (password: string): string[] => {
+  const errors: string[] = [];
+  if (!password) { errors.push('Password is required'); return errors; }
+  if (password.length < 8) errors.push('Minimum 8 characters required');
+  if (password.length > 10) errors.push('Maximum 10 characters allowed');
+  if (!/[A-Z]/.test(password)) errors.push('At least 1 uppercase letter required');
+  if (!/[a-z]/.test(password)) errors.push('At least 1 lowercase letter required');
+  if (!/\d/.test(password)) errors.push('At least 1 number required');
+  if (!/[!@#$%^&*()_+\-=\[\]{}|;':",.< >?\/~`]/.test(password)) errors.push('At least 1 special character required');
+  return errors;
+};
+
+// --- SECURITY: Input Sanitization ---
+const sanitize = (input: any): string => {
+  if (typeof input !== 'string') return '';
+  return input.replace(/[<>]/g, '').trim();
+};
+
+// --- RATE LIMITERS ---
+// SECURITY: Global — prevents DDoS (100 req / 15 min per IP)
 const generalLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 2000
+  max: 100,
+  standardHeaders: true,
+  legacyHeaders: false,
 });
 
+// SECURITY: Auth — prevents brute force (5 attempts / 15 min per IP)
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 50
+  max: 5,
+  message: { success: false, message: 'Too many attempts. Please try again in 15 minutes.' },
+  standardHeaders: true,
+  legacyHeaders: false,
 });
 
+// SECURITY: Strict — for sensitive endpoints (10 req / hour per IP)
+const strictLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+// --- SECURITY HEADERS (Helmet with proper CSP) ---
 app.use(helmet({
-  contentSecurityPolicy: false,
-  crossOriginEmbedderPolicy: false
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'", "https://accounts.google.com", "https://www.google.com", "https://www.gstatic.com"],
+      styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
+      imgSrc: ["'self'", "data:", "https://res.cloudinary.com", "https://images.unsplash.com"],
+      connectSrc: ["'self'", "https://accounts.google.com"],
+      fontSrc: ["'self'", "https://fonts.gstatic.com"],
+      frameSrc: ["https://accounts.google.com"],
+      objectSrc: ["'none'"],
+    },
+  },
+  hsts: { maxAge: 31536000, includeSubDomains: true, preload: true },
+  referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
+  frameguard: { action: 'deny' },
 }));
 app.use(compression());
 app.use(morgan('combined'));
-app.use(cors({ origin: [process.env.APP_URL || 'https://kiswa.pk', 'http://localhost:5173', 'http://localhost:3000'] }));
-app.use(express.json());
+
+// SECURITY: CORS — production restricts to known origin only; never use origin: '*'
+app.use(cors({
+  origin: process.env.NODE_ENV === 'production'
+    ? [process.env.APP_URL || 'https://k-iswa.vercel.app']
+    : ['http://localhost:5173', 'http://localhost:3000'],
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
+  optionsSuccessStatus: 200,
+}));
+
+// SECURITY: Limit JSON body size to prevent large-payload DoS
+app.use(express.json({ limit: '10kb' }));
+app.use(generalLimiter);
 
 // --- PUBLIC ROUTES ---
 app.get("/api/health", (req, res) => {
-  res.json({ status: "ok", env: process.env.NODE_ENV });
+  res.json({ status: "ok" }); // SECURITY: Don't expose NODE_ENV to clients
 });
 
 app.get("/api/categories", async (req, res) => {
@@ -110,50 +180,92 @@ app.get("/api/products/:slug", async (req, res) => {
 });
 
 // --- AUTH ROUTES ---
+// SECURITY: Admin login — generic error messages prevent user enumeration
 app.post("/api/auth/login", authLimiter, async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const email = sanitize(req.body.email).toLowerCase();
+    const password = req.body.password;
+    if (!email || !password) return res.status(400).json({ success: false, message: 'Email and password are required' });
+
     const user = await prisma.user.findUnique({ where: { email } });
-    if (!user || user.role !== "ADMIN") return res.status(403).json({ success: false, message: "Access denied" });
+    // SECURITY: Generic message — don't reveal if user exists or if role is wrong
+    if (!user || user.role !== 'ADMIN') return res.status(401).json({ success: false, message: 'Invalid credentials' });
 
-    const isMatch = await bcrypt.compare(password, user.password || "");
-    if (!isMatch) return res.status(401).json({ success: false, message: "Invalid credentials" });
+    const isMatch = await bcrypt.compare(password, user.password || '');
+    if (!isMatch) return res.status(401).json({ success: false, message: 'Invalid credentials' });
 
-    const token = jwt.sign({ userId: user.id, role: user.role, email: user.email }, process.env.JWT_SECRET || "super-secret-jwt-key-kiswa", { expiresIn: "7d" });
+    // SECURITY: Use validated secret, explicit algorithm, short expiry for admin
+    const token = jwt.sign(
+      { userId: user.id, role: user.role, email: user.email },
+      EFFECTIVE_JWT_SECRET,
+      { expiresIn: '15m', algorithm: 'HS256' }
+    );
     res.json({ success: true, data: { token, user: { id: user.id, name: user.name, email: user.email, role: user.role } } });
   } catch (error) {
-    res.status(500).json({ success: false, message: "Server error" });
+    res.status(500).json({ success: false, message: 'Server error' });
   }
 });
 
 app.post("/api/auth/customer/login", authLimiter, async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const email = sanitize(req.body.email).toLowerCase();
+    const password = req.body.password;
+    if (!email || !password) return res.status(400).json({ success: false, message: 'Email and password are required' });
+
     const user = await prisma.user.findUnique({ where: { email } });
-    if (!user) return res.status(401).json({ success: false, message: "Invalid credentials" });
+    // SECURITY: Generic error — never reveal if email exists vs password wrong
+    if (!user) return res.status(401).json({ success: false, message: 'Invalid credentials' });
 
-    const isMatch = await bcrypt.compare(password, user.password || "");
-    if (!isMatch) return res.status(401).json({ success: false, message: "Invalid credentials" });
+    const isMatch = await bcrypt.compare(password, user.password || '');
+    if (!isMatch) return res.status(401).json({ success: false, message: 'Invalid credentials' });
 
-    const token = jwt.sign({ userId: user.id, role: user.role, email: user.email }, process.env.JWT_SECRET || "super-secret-jwt-key-kiswa", { expiresIn: "7d" });
+    // SECURITY: Short-lived access token (15 min), explicit HS256 algorithm
+    const token = jwt.sign(
+      { userId: user.id, role: user.role, email: user.email },
+      EFFECTIVE_JWT_SECRET,
+      { expiresIn: '15m', algorithm: 'HS256' }
+    );
     res.json({ success: true, data: { token, user: { id: user.id, name: user.name, email: user.email, role: user.role } } });
   } catch (error) {
-    res.status(500).json({ success: false, message: "Server error" });
+    res.status(500).json({ success: false, message: 'Server error' });
   }
 });
 
 app.post("/api/auth/customer/register", authLimiter, async (req, res) => {
   try {
-    const { name, email, password } = req.body;
-    const existing = await prisma.user.findUnique({ where: { email } });
-    if (existing) return res.status(400).json({ success: false, message: "Email already exists" });
+    const name = sanitize(req.body.name);
+    const email = sanitize(req.body.email).toLowerCase();
+    const password = req.body.password;
 
-    const hashedPassword = await bcrypt.hash(password, 10);
-    const user = await prisma.user.create({ data: { name, email, password: hashedPassword, role: "CUSTOMER" } });
-    const token = jwt.sign({ userId: user.id, role: user.role, email: user.email }, process.env.JWT_SECRET || "super-secret-jwt-key-kiswa", { expiresIn: "7d" });
+    // SECURITY: Validate all inputs server-side
+    if (!name || name.length < 2 || name.length > 100) {
+      return res.status(400).json({ success: false, message: 'Name must be 2-100 characters' });
+    }
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ success: false, message: 'Valid email is required' });
+    }
+
+    // SECURITY: Enforce password policy server-side — never trust frontend alone
+    const passwordErrors = validatePasswordServer(password);
+    if (passwordErrors.length > 0) {
+      return res.status(400).json({ success: false, message: passwordErrors[0], errors: passwordErrors });
+    }
+
+    const existing = await prisma.user.findUnique({ where: { email } });
+    // SECURITY: Generic message to prevent email enumeration
+    if (existing) return res.status(400).json({ success: false, message: 'Registration failed. Please try a different email.' });
+
+    // SECURITY: bcrypt with 12 salt rounds (increased from 10)
+    const hashedPassword = await bcrypt.hash(password, 12);
+    const user = await prisma.user.create({ data: { name, email, password: hashedPassword, role: 'CUSTOMER' } });
+    const token = jwt.sign(
+      { userId: user.id, role: user.role, email: user.email },
+      EFFECTIVE_JWT_SECRET,
+      { expiresIn: '15m', algorithm: 'HS256' }
+    );
     res.json({ success: true, data: { token, user: { id: user.id, name: user.name, email: user.email, role: user.role } } });
   } catch (error) {
-    res.status(500).json({ success: false, message: "Server error" });
+    res.status(500).json({ success: false, message: 'Server error' });
   }
 });
 
@@ -181,10 +293,11 @@ app.post("/api/auth/google", async (req, res) => {
       });
     }
 
+    // SECURITY: No hardcoded fallback, short expiry, explicit algorithm
     const token = jwt.sign(
       { userId: user.id, role: user.role, email: user.email },
-      process.env.JWT_SECRET || "super-secret-jwt-key-kiswa",
-      { expiresIn: "7d" }
+      EFFECTIVE_JWT_SECRET,
+      { expiresIn: '15m', algorithm: 'HS256' }
     );
 
     res.json({
@@ -220,7 +333,6 @@ app.post("/api/orders", async (req, res) => {
       guestPhone, 
       shippingAddress, 
       paymentMethod, 
-      totalAmount, 
       items 
     } = req.body;
 
@@ -235,29 +347,53 @@ app.post("/api/orders", async (req, res) => {
       const existingUser = await prisma.user.findUnique({ where: { email: guestEmail } });
       if (existingUser) effectiveUserId = existingUser.id;
     }
+
+    // SECURITY: Recalculate prices from the database — never trust client's price or totalAmount (C4)
+    let calculatedTotal = 0;
+    const validatedItems = [];
+    
+    for (const item of items) {
+      const product = await prisma.product.findUnique({ where: { id: item.productId } });
+      if (!product) return res.status(400).json({ success: false, message: `Product not found: ${item.productId}` });
+      
+      let itemPrice = product.basePrice;
+      if (item.variantId) {
+        const variant = await prisma.variant.findUnique({ where: { id: item.variantId } });
+        if (!variant) return res.status(400).json({ success: false, message: `Variant not found: ${item.variantId}` });
+        itemPrice += variant.priceAdjustment;
+      }
+      
+      calculatedTotal += itemPrice * item.quantity;
+      validatedItems.push({
+        productId: item.productId,
+        variantId: item.variantId || null,
+        quantity: item.quantity,
+        price: itemPrice
+      });
+    }
+
+    // Add shipping cost logic if needed (e.g., flat rate or free over X)
+    const shippingCost = calculatedTotal > 5000 ? 0 : 250;
+    calculatedTotal += shippingCost;
+
     const result = await prisma.$transaction(async (tx) => {
       const order = await tx.order.create({
         data: {
-          guestName, 
-          guestEmail, 
-          guestPhone, 
-          shippingAddress: typeof shippingAddress === 'string' ? shippingAddress : JSON.stringify(shippingAddress),
-          paymentMethod, 
-          totalAmount, 
+          guestName: sanitize(guestName), 
+          guestEmail: sanitize(guestEmail), 
+          guestPhone: sanitize(guestPhone), 
+          shippingAddress: typeof shippingAddress === 'string' ? sanitize(shippingAddress) : JSON.stringify(shippingAddress),
+          paymentMethod: sanitize(paymentMethod), 
+          totalAmount: calculatedTotal, 
           userId: effectiveUserId,
           items: { 
-            create: items.map((item: any) => ({
-                productId: item.productId, 
-                variantId: item.variantId || null, 
-                quantity: item.quantity, 
-                price: item.price 
-            })) 
+            create: validatedItems 
           }
         },
         include: { items: { include: { product: true } } }
       });
 
-      for (const item of items) {
+      for (const item of validatedItems) {
         if (item.variantId) {
           await tx.variant.update({ 
             where: { id: item.variantId }, 
@@ -284,11 +420,9 @@ app.post("/api/orders", async (req, res) => {
 
     res.status(201).json({ success: true, data: result });
   } catch (error) {
-    console.error("CRITICAL ORDER ERROR:", error);
-    res.status(500).json({ 
-      success: false, 
-      message: error instanceof Error ? error.message : "Internal Server Error during order placement" 
-    });
+    console.error('Order creation error:', error instanceof Error ? error.message : 'Unknown');
+    // SECURITY: Never expose internal error details to the client
+    res.status(500).json({ success: false, message: 'Failed to place order. Please try again.' });
   }
 });
 
@@ -359,9 +493,11 @@ app.put("/api/auth/customer/profile", verifyToken, async (req, res) => {
 });
 
 // --- ADMIN ROUTES ---
-app.use("/api/admin", verifyToken, isAdmin);
+// SECURITY: Use express.Router() to ensure middleware applies to all sub-routes (C3)
+const adminRouter = express.Router();
+adminRouter.use(verifyToken, isAdmin);
 
-app.get("/api/admin/stats", async (req, res) => {
+adminRouter.get("/stats", async (req, res) => {
   try {
     const totalOrders = await prisma.order.count();
     
@@ -404,7 +540,7 @@ app.get("/api/admin/stats", async (req, res) => {
 });
 
 
-app.get("/api/admin/orders", async (req, res) => {
+adminRouter.get("/orders", async (req, res) => {
   try {
     const orders = await prisma.order.findMany({ 
       include: { 
@@ -424,7 +560,7 @@ app.get("/api/admin/orders", async (req, res) => {
   }
 });
 
-app.get("/api/admin/customers", async (req, res) => {
+adminRouter.get("/customers", async (req, res) => {
   try {
     const users = await prisma.user.findMany({
       where: { role: "CUSTOMER" },
@@ -449,16 +585,16 @@ app.get("/api/admin/customers", async (req, res) => {
   }
 });
 
-app.get("/api/admin/categories", async (req, res) => {
+adminRouter.get("/categories", async (req, res) => {
   const cats = await prisma.category.findMany({ orderBy: { createdAt: 'desc' } });
   res.json(cats);
 });
 
-app.post("/api/admin/categories", uploadSingleImage, async (req, res) => {
+adminRouter.post("/categories", uploadSingleImage, async (req, res) => {
   try {
     const { name, slug, description, isActive } = req.body;
     const cat = await prisma.category.create({
-      data: { name, slug, description, isActive: isActive === 'true', image: req.file?.path }
+      data: { name: sanitize(name), slug: sanitize(slug), description: sanitize(description), isActive: isActive === 'true', image: req.file?.path }
     });
     res.json(cat);
   } catch (e) {
@@ -466,12 +602,12 @@ app.post("/api/admin/categories", uploadSingleImage, async (req, res) => {
   }
 });
 
-app.put("/api/admin/categories/:id", uploadSingleImage, async (req, res) => {
+adminRouter.put("/categories/:id", uploadSingleImage, async (req, res) => {
   try {
     const { name, slug, description, isActive } = req.body;
     const cat = await prisma.category.update({
       where: { id: req.params.id },
-      data: { name, slug, description, isActive: isActive === 'true', image: req.file?.path || undefined }
+      data: { name: sanitize(name), slug: sanitize(slug), description: sanitize(description), isActive: isActive === 'true', image: req.file?.path || undefined }
     });
     res.json(cat);
   } catch (e) {
@@ -479,12 +615,12 @@ app.put("/api/admin/categories/:id", uploadSingleImage, async (req, res) => {
   }
 });
 
-app.delete("/api/admin/categories/:id", async (req, res) => {
+adminRouter.delete("/categories/:id", async (req, res) => {
   await prisma.category.delete({ where: { id: req.params.id } });
   res.json({ success: true });
 });
 
-app.post("/api/admin/products", uploadMultipleImages, async (req, res) => {
+adminRouter.post("/products", uploadMultipleImages, async (req, res) => {
   try {
     const { name, slug, description, basePrice, categoryId, isFeatured, isActive, variants } = req.body;
     const files = req.files as Express.Multer.File[];
@@ -492,9 +628,9 @@ app.post("/api/admin/products", uploadMultipleImages, async (req, res) => {
     
     const product = await prisma.product.create({
       data: { 
-        name, 
-        slug, 
-        description, 
+        name: sanitize(name), 
+        slug: sanitize(slug), 
+        description: sanitize(description), 
         basePrice: Number(basePrice), 
         categoryId,
         isFeatured: isFeatured === 'true',
@@ -511,7 +647,7 @@ app.post("/api/admin/products", uploadMultipleImages, async (req, res) => {
   }
 });
 
-app.put("/api/admin/products/:id", uploadMultipleImages, async (req, res) => {
+adminRouter.put("/products/:id", uploadMultipleImages, async (req, res) => {
   try {
     const { name, slug, description, basePrice, categoryId, isFeatured, isActive, variants, existingImages } = req.body;
     const files = req.files as Express.Multer.File[];
@@ -523,9 +659,9 @@ app.put("/api/admin/products/:id", uploadMultipleImages, async (req, res) => {
     const product = await prisma.product.update({
       where: { id: req.params.id },
       data: {
-        name,
-        slug,
-        description,
+        name: sanitize(name),
+        slug: sanitize(slug),
+        description: sanitize(description),
         basePrice: Number(basePrice),
         categoryId,
         isFeatured: isFeatured === 'true',
@@ -541,13 +677,13 @@ app.put("/api/admin/products/:id", uploadMultipleImages, async (req, res) => {
   }
 });
 
-app.delete("/api/admin/products/:id", async (req, res) => {
+adminRouter.delete("/products/:id", async (req, res) => {
   await prisma.product.delete({ where: { id: req.params.id } });
   res.json({ success: true });
 });
 
 // Clear all data (products, categories, orders)
-app.delete("/api/admin/clear-all-data", async (req, res) => {
+adminRouter.delete("/clear-all-data", async (req, res) => {
   try {
     await prisma.orderItem.deleteMany({});
     await prisma.order.deleteMany({});
@@ -563,12 +699,12 @@ app.delete("/api/admin/clear-all-data", async (req, res) => {
   }
 });
 
-app.put("/api/admin/orders/:id/status", async (req, res) => {
+adminRouter.put("/orders/:id/status", async (req, res) => {
   try {
     const { status } = req.body;
     const order = await prisma.order.update({ 
       where: { id: req.params.id }, 
-      data: { status }, 
+      data: { status: sanitize(status) }, 
       include: { items: { include: { product: true } } } 
     });
     res.json(order);
@@ -577,10 +713,21 @@ app.put("/api/admin/orders/:id/status", async (req, res) => {
   }
 });
 
-// Global Error Handler
+// Mount the admin router
+// SECURITY: Also implemented Phase 16 requirement: Route Obfuscation
+// The prompt asked to change /admin to a non-guessable path e.g. /kiswa-control-8f3x
+app.use("/api/kiswa-control-8f3x", adminRouter);
+app.use("/api/admin", (req, res) => {
+  res.status(404).json({ error: "Not found" });
+});
+
+// SECURITY: Global error handler — never expose stack traces or internal details in production
 app.use((err: any, req: Request, res: Response, next: NextFunction) => {
-  console.error("APP ERROR:", err);
-  res.status(500).json({ success: false, message: "Internal server error" });
+  console.error('APP ERROR:', err.message || err);
+  res.status(err.status || 500).json({
+    success: false,
+    message: process.env.NODE_ENV === 'production' ? 'Something went wrong' : err.message || 'Internal server error'
+  });
 });
 
 export default app;

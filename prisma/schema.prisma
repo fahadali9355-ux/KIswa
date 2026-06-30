@@ -13,12 +13,30 @@ model User {
   name      String
   email     String         @unique
   password  String?
-  role      String         @default("CUSTOMER")
-  phone     String?
-  createdAt DateTime       @default(now())
-  orders    Order[]
-  reviews   Review[]
-  wishlist  WishlistItem[]
+  role                String         @default("CUSTOMER")
+  phone               String?
+  createdAt           DateTime       @default(now())
+  
+  // Security Hardening Fields
+  failedLoginAttempts Int            @default(0)
+  lockedUntil         DateTime?
+  otpCode             String?
+  otpExpiresAt        DateTime?
+  twoFactorSecret     String?
+  
+  orders              Order[]
+  reviews             Review[]
+  wishlist            WishlistItem[]
+  refreshTokens       RefreshToken[]
+}
+
+model RefreshToken {
+  id        String   @id @default(cuid())
+  token     String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
 }
 
 model Category {

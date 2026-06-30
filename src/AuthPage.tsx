@@ -27,29 +27,42 @@ export default function AuthPage() {
   const [toast, setToast] = useState('');
 
   // Password strength logic
+  // SECURITY: Match backend password policy exactly (Phase 2)
+  const validatePassword = (pw: string) => {
+    const rules = [
+      { id: 'length', text: '8-10 characters', passed: pw.length >= 8 && pw.length <= 10 },
+      { id: 'upper', text: '1 uppercase', passed: /[A-Z]/.test(pw) },
+      { id: 'lower', text: '1 lowercase', passed: /[a-z]/.test(pw) },
+      { id: 'number', text: '1 number', passed: /\d/.test(pw) },
+      { id: 'special', text: '1 special', passed: /[!@#$%^&*()_+\-=\[\]{}|;':",.< >?\/~`]/.test(pw) }
+    ];
+    return rules;
+  };
+
   const getPasswordStrength = () => {
     const pw = formData.password;
-    if (!pw) return 0; // none
-    if (pw.length < 8) return 1; // weak
-    let score = 1;
-    if (/[A-Z]/.test(pw)) score++;
-    if (/[0-9]/.test(pw)) score++;
-    if (/[^A-Za-z0-9]/.test(pw)) score++;
-    if (score >= 3) return 3; // strong
-    return 2; // fair
+    if (!pw) return 0;
+    const rules = validatePassword(pw);
+    const passed = rules.filter(r => r.passed).length;
+    if (passed === 0) return 0;
+    if (passed <= 2) return 1; // Weak
+    if (passed <= 4) return 2; // Fair
+    return 3; // Strong (all 5 rules passed)
   };
 
   const strength = getPasswordStrength();
   const strengthColors = ['bg-surface-2', 'bg-red-500', 'bg-amber-500', 'bg-green-500'];
   const strengthText = ['', 'Weak', 'Fair', 'Strong'];
+  const passwordRules = validatePassword(formData.password);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     
     if (activeTab === 'register') {
-      if (formData.password.length < 8) {
-        setError('Password must be at least 8 characters');
+      const failedRules = passwordRules.filter(r => !r.passed);
+      if (failedRules.length > 0) {
+        setError('Password does not meet all security requirements');
         return;
       }
       if (formData.password !== formData.confirmPassword) {
@@ -111,9 +124,10 @@ export default function AuthPage() {
   useEffect(() => {
     // Initialize Google Identity Services
     const initGoogle = () => {
-      if (window.google && window.google.accounts) {
+      const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID;
+      if (window.google && window.google.accounts && clientId) {
         window.google.accounts.id.initialize({
-          client_id: import.meta.env.VITE_GOOGLE_CLIENT_ID || "86337851214-72o713r3f7p4uph5fjk7001cl7p8d70r.apps.googleusercontent.com", // Fallback or provided by user
+          client_id: clientId,
           callback: handleGoogleResponse
         });
       }
@@ -323,13 +337,20 @@ export default function AuthPage() {
                 </button>
               </div>
               
-              {activeTab === 'register' && formData.password.length > 0 && (
-                <div className="mt-2">
+              {activeTab === 'register' && (
+                <div className="mt-2 space-y-2">
                   <div className="flex bg-surface-2 h-1 rounded overflow-hidden">
                     <div className={`h-full transition-all duration-300 ${strengthColors[strength]}`} style={{ width: `${(strength / 3) * 100}%` }} />
                   </div>
-                  <div className={`text-xs mt-1 text-right ${strengthText[strength] === 'Weak' ? 'text-red-400' : strengthText[strength] === 'Fair' ? 'text-amber-400' : 'text-green-400'}`}>
-                    {strengthText[strength]}
+                  <div className="grid grid-cols-2 gap-1 text-[10px] text-foreground/60 mt-2">
+                    {passwordRules.map(rule => (
+                      <div key={rule.id} className={`flex items-center gap-1 ${rule.passed ? 'text-green-400' : ''}`}>
+                        <div className={`w-3 h-3 rounded-full flex items-center justify-center border ${rule.passed ? 'border-green-400 bg-green-400/10' : 'border-surface-2'}`}>
+                          {rule.passed && <CheckCircle className="w-2 h-2" />}
+                        </div>
+                        {rule.text}
+                      </div>
+                    ))}
                   </div>
                 </div>
               )}

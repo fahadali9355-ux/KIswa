@@ -165,7 +165,7 @@ export default function Checkout() {
               <motion.section initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 }}>
                 <div className="flex justify-between items-baseline mb-4">
                   <h2 className="text-xl font-serif text-accent">Contact Information</h2>
-                  <span className="text-xs text-foreground/50">Already have an account? <Link to="/admin/login" className="text-accent hover:underline">Login</Link></span>
+                  <span className="text-xs text-foreground/50">Already have an account? <Link to="/login" className="text-accent hover:underline">Login</Link></span>
                 </div>
                 <div className="space-y-4">
                   <div>

@@ -20,7 +20,13 @@ export const verifyToken = async (req: Request, res: Response, next: NextFunctio
   const token = authHeader.split(' ')[1];
 
   try {
-    const decoded: any = jwt.verify(token, process.env.JWT_SECRET || 'super-secret-jwt-key-kiswa');
+    // SECURITY: Never fall back to a hardcoded secret — fail loudly if JWT_SECRET is not set
+    if (!process.env.JWT_SECRET) {
+      console.error('FATAL: JWT_SECRET environment variable is not configured');
+      return res.status(500).json({ success: false, message: 'Server configuration error' });
+    }
+    // SECURITY: Explicitly restrict to HS256 to prevent alg:none bypass attacks
+    const decoded: any = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
     req.user = decoded; // { userId, role }
     next();
   } catch (error) {

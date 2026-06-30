@@ -187,7 +187,7 @@ function DashboardView() {
   });
 
   useEffect(() => {
-    authFetch('/api/admin/orders?limit=5')
+    authFetch('/api/kiswa-control-8f3x/orders?limit=5')
       .then((res) => res.json())
       .then((data) => {
         setRecentOrders(Array.isArray(data) ? data : []);
@@ -198,7 +198,7 @@ function DashboardView() {
         setLoading(false);
       });
 
-    authFetch('/api/admin/stats')
+    authFetch('/api/kiswa-control-8f3x/stats')
       .then(res => res.json())
       .then(data => setStats(data))
       .catch(err => console.error("Error fetching stats:", err));
@@ -278,7 +278,7 @@ function DashboardView() {
             order={selectedOrder} 
             onClose={() => setSelectedOrder(null)} 
             updateStatus={(id, status) => {
-              authFetch(`/api/admin/orders/${id}/status`, {
+              authFetch(`/api/kiswa-control-8f3x/orders/${id}/status`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ status })
@@ -347,7 +347,7 @@ function CategoriesView({ showToast }: { showToast: any }) {
       formData.append('image', imageFile);
     }
 
-    const url = editingId ? `/api/admin/categories/${editingId}` : '/api/admin/categories';
+    const url = editingId ? `/api/kiswa-control-8f3x/categories/${editingId}` : '/api/kiswa-control-8f3x/categories';
     const method = editingId ? 'PUT' : 'POST';
 
     authFetch(url, {
@@ -363,7 +363,7 @@ function CategoriesView({ showToast }: { showToast: any }) {
 
   const handleDelete = (id: string) => {
     if(!confirm('Are you sure?')) return;
-    authFetch(`/api/admin/categories/${id}`, { method: 'DELETE' })
+    authFetch(`/api/kiswa-control-8f3x/categories/${id}`, { method: 'DELETE' })
       .then(res => {
         if(!res.ok) throw new Error();
         showToast('Category deleted', 'success');
@@ -582,7 +582,7 @@ function ProductsView({ showToast }: { showToast: any }) {
       formData.append('images', img);
     });
 
-    const url = editingId ? `/api/admin/products/${editingId}` : '/api/admin/products';
+    const url = editingId ? `/api/kiswa-control-8f3x/products/${editingId}` : '/api/kiswa-control-8f3x/products';
     const method = editingId ? 'PUT' : 'POST';
 
     authFetch(url, {
@@ -598,7 +598,7 @@ function ProductsView({ showToast }: { showToast: any }) {
 
   const handleDelete = (id: string) => {
     if(!confirm('Are you sure?')) return;
-    authFetch(`/api/admin/products/${id}`, { method: 'DELETE' })
+    authFetch(`/api/kiswa-control-8f3x/products/${id}`, { method: 'DELETE' })
       .then(res => {
         if(!res.ok) throw new Error();
         showToast('Product deleted', 'success');
@@ -833,7 +833,7 @@ function OrdersView({ showToast }: { showToast: any }) {
 
   const fetchOrders = () => {
     setLoading(true);
-    authFetch('/api/admin/orders')
+    authFetch('/api/kiswa-control-8f3x/orders')
       .then(res => res.json())
       .then(data => { 
         setOrders(Array.isArray(data) ? data : []); 
@@ -849,7 +849,7 @@ function OrdersView({ showToast }: { showToast: any }) {
   useEffect(() => { fetchOrders(); }, []);
 
   const updateStatus = (id: string, status: string) => {
-    authFetch(`/api/admin/orders/${id}/status`, {
+    authFetch(`/api/kiswa-control-8f3x/orders/${id}/status`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ status })
@@ -1133,7 +1133,7 @@ function CustomersView({ showToast }: { showToast: any }) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    authFetch('/api/admin/customers')
+    authFetch('/api/kiswa-control-8f3x/customers')
       .then(res => res.json())
       .then(data => { 
         setCustomers(Array.isArray(data) ? data : []); 

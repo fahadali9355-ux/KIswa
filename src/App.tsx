@@ -607,7 +607,8 @@ export default function App() {
               <Route path="/:categorySlug" element={<DynamicCategoryPage />} />
               <Route path="*" element={<NotFound />} />
             </Route>
-            <Route path="/admin/*" element={<AdminDashboard />} />
+            <Route path="/kiswa-control-8f3x/*" element={<AdminDashboard />} />
+            <Route path="/admin/*" element={<NotFound />} />
           </Routes>
         </Suspense>
       </BrowserRouter>
